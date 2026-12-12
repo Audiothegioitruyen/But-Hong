@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ec4899" />
+      <stop offset="100%" stop-color="#be185d" />
+    </linearGradient>
+    <linearGradient id="pageGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#fdf2f8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full rounded icon background -->
+  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+
+  <!-- Subtle inner border highlight -->
+  <rect x="16" y="16" width="480" height="480" rx="98" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="6" />
+
+  <!-- Open Book -->
+  <path
+    d="M112 164 C112 146 128 134 148 138 L244 156 C252 158 256 164 256 172 L256 364 C256 356 248 350 238 348 L142 332 C125 329 112 314 112 296 Z"
+    fill="url(#pageGrad)"
+  />
+  <path
+    d="M400 164 C400 146 384 134 364 138 L268 156 C260 158 256 164 256 172 L256 364 C256 356 264 350 274 348 L370 332 C387 329 400 314 400 296 Z"
+    fill="url(#pageGrad)"
+    opacity="0.94"
+  />
+
+  <!-- Center Spine Accent -->
+  <line x1="256" y1="168" x2="256" y2="366" stroke="#db2777" stroke-width="6" stroke-linecap="round" opacity="0.35" />
+
+  <!-- Book lines -->
+  <line x1="146" y1="196" x2="226" y2="210" stroke="#f472b6" stroke-width="10" stroke-linecap="round" opacity="0.6" />
+  <line x1="146" y1="234" x2="226" y2="248" stroke="#f472b6" stroke-width="10" stroke-linecap="round" opacity="0.6" />
+  <line x1="146" y1="272" x2="206" y2="282" stroke="#f472b6" stroke-width="10" stroke-linecap="round" opacity="0.6" />
+
+  <!-- Fountain Pen Nib & AI Sparkle -->
+  <path
+    d="M348 112 L386 150 L312 262 L262 276 L276 226 Z"
+    fill="#fff1f2"
+    stroke="#9d174d"
+    stroke-width="10"
+    stroke-linejoin="round"
+  />
+  <circle cx="314" cy="212" r="10" fill="#be185d" />
+
+  <!-- 4-point AI Sparkle -->
+  <path
+    d="M174 88 C178 116 184 122 212 126 C184 130 178 136 174 164 C170 136 164 130 136 126 C164 122 170 116 174 88 Z"
+    fill="#fef08a"
+  />
+</svg>

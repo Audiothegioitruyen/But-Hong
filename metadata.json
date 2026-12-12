@@ -1,0 +1,6 @@
+{
+  "name": "Bút Hồng AI - Trợ Lý Viết Truyện",
+  "description": "Ứng dụng hỗ trợ viết truyện bằng AI với bách khoa toàn thư bối cảnh (Story Bible), quản lý nhân vật, xưng hô chuẩn xác và chống lặp từ.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

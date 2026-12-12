@@ -1,0 +1,67 @@
+{
+  "entities": {
+    "Story": {
+      "title": "Story",
+      "description": "A novel or story project owned by a specific signed-in Google user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "genre": { "type": "string", "maxLength": 200 },
+        "tone": { "type": "string", "maxLength": 500 },
+        "synopsis": { "type": "string", "maxLength": 10000 },
+        "characters": { "type": "array" },
+        "plotLore": { "type": "object" },
+        "activeChapterId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "genre", "tone", "synopsis", "characters", "plotLore", "createdAt", "updatedAt"]
+    },
+    "Chapter": {
+      "title": "Chapter",
+      "description": "An individual chapter belonging to a user's story.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "storyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "order": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "content": { "type": "string", "maxLength": 500000 },
+        "wordCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "storyId", "ownerId", "order", "title", "content", "wordCount", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Per-user interface theme and editor surface preferences.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "presetId": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "customHex": { "type": "string", "maxLength": 16 },
+        "surfaceMode": { "type": "string", "enum": ["light", "warm", "dark"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "presetId", "customHex", "surfaceMode", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/Story" },
+      "description": "Stories owned and isolated per authenticated Google user"
+    },
+    "/users/{userId}/stories/{storyId}/chapters/{chapterId}": {
+      "schema": { "$ref": "#/entities/Chapter" },
+      "description": "Chapters under a user's story"
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Theme and surface preferences per authenticated Google user"
+    }
+  }
+}

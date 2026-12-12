@@ -1,0 +1,159 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default-deny all paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidPlotLore(lore) {
+      return lore is map
+        && lore.keys().hasOnly(['pastEventsSummary', 'currentArcGoal', 'resolvedEvents', 'worldRules'])
+        && (!('pastEventsSummary' in lore) || (lore.pastEventsSummary is string && lore.pastEventsSummary.size() <= 20000))
+        && (!('currentArcGoal' in lore) || (lore.currentArcGoal is string && lore.currentArcGoal.size() <= 5000))
+        && (!('resolvedEvents' in lore) || (lore.resolvedEvents is string && lore.resolvedEvents.size() <= 20000))
+        && (!('worldRules' in lore) || (lore.worldRules is string && lore.worldRules.size() <= 20000));
+    }
+
+    function isValidStory(data, userId, storyId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'genre', 'tone', 'synopsis', 'characters', 'plotLore', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'genre', 'tone', 'synopsis', 'characters', 'plotLore', 'activeChapterId', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == storyId
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.genre is string && data.genre.size() <= 200
+        && data.tone is string && data.tone.size() <= 500
+        && data.synopsis is string && data.synopsis.size() <= 10000
+        && data.characters is list && data.characters.size() <= 100
+        && (data.characters.size() == 0 || data.characters[0] is map)
+        && isValidPlotLore(data.plotLore)
+        && (!('activeChapterId' in data) || (data.activeChapterId is string && data.activeChapterId.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChapter(data, userId, storyId, chapterId) {
+      return data.keys().hasAll(['id', 'storyId', 'ownerId', 'order', 'title', 'content', 'wordCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'storyId', 'ownerId', 'order', 'title', 'content', 'wordCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == chapterId
+        && isValidId(data.storyId)
+        && data.storyId == storyId
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
+        && data.order is number && data.order >= 0 && data.order <= 10000
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.content is string && data.content.size() <= 500000
+        && data.wordCount is number && data.wordCount >= 0 && data.wordCount <= 500000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPreferences(data, userId) {
+      return data.keys().hasAll(['ownerId', 'presetId', 'customHex', 'surfaceMode', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'presetId', 'customHex', 'surfaceMode', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
+        && data.presetId is string && data.presetId.size() >= 1 && data.presetId.size() <= 50
+        && data.customHex is string && data.customHex.size() <= 16
+        && data.surfaceMode in ['light', 'warm', 'dark']
+        && data.updatedAt is timestamp;
+    }
+
+    // Connection probe document (read-only ping)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Per-user isolated stories
+    match /users/{userId}/stories/{storyId} {
+      allow get: if isOwner(userId) && isValidId(storyId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(storyId)
+        && isValidStory(incoming(), userId, storyId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(storyId)
+        && isValidStory(incoming(), userId, storyId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'genre', 'tone', 'synopsis', 'characters', 'plotLore', 'activeChapterId', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(storyId);
+
+      // Chapters subcollection with Master Gate relational check
+      match /chapters/{chapterId} {
+        allow get: if isOwner(userId) && isValidId(storyId) && isValidId(chapterId)
+          && exists(/databases/$(database)/documents/users/$(userId)/stories/$(storyId));
+        allow list: if isOwner(userId) && isValidId(storyId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(storyId)
+          && isValidId(chapterId)
+          && isValidChapter(incoming(), userId, storyId, chapterId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/stories/$(storyId));
+        allow update: if isOwner(userId)
+          && isValidId(storyId)
+          && isValidId(chapterId)
+          && isValidChapter(incoming(), userId, storyId, chapterId)
+          && incoming().id == existing().id
+          && incoming().storyId == existing().storyId
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'order', 'title', 'content', 'wordCount', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/users/$(userId)/stories/$(storyId));
+        allow delete: if isOwner(userId) && isValidId(storyId) && isValidId(chapterId);
+      }
+    }
+
+    // Per-user theme & editor preferences
+    match /users/{userId}/preferences/{prefId} {
+      allow get: if isOwner(userId) && isValidId(prefId);
+      allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(userId)
+        && isValidId(prefId)
+        && prefId == 'theme'
+        && isValidPreferences(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(prefId)
+        && prefId == 'theme'
+        && isValidPreferences(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'presetId', 'customHex', 'surfaceMode', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(prefId);
+    }
+  }
+}
