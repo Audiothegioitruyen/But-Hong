@@ -32,6 +32,7 @@ export interface Story {
   genre: string; // Tiên hiệp, Ngôn tình, Trinh thám, Kinh dị, Đô thị, Huyền huyễn, v.v.
   tone: string; // Hào hùng, Sâu lắng, Hài hước ngọt ngào, U tối rùng rợn, v.v.
   synopsis: string; // Tóm tắt ngắn gọn
+  authorNotes?: string; // Ghi chú & quy tắc bắt buộc khi thiết lập (mọi gợi ý AI & viết truyện phải tuân theo)
   characters: Character[];
   plotLore: PlotLore;
   activeChapterId?: string;
@@ -44,6 +45,8 @@ export interface AIActionOptions {
   selectedText?: string;
   customInstruction?: string;
   length?: 'short' | 'medium' | 'long';
+  needsAutoTitle?: boolean;
+  existingChapterTitles?: string[];
 }
 
 export interface ToastMessage {

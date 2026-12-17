@@ -17,15 +17,24 @@ import {
   Minimize2,
   Copy,
   ChevronDown,
-  Menu
+  Menu,
+  Square,
+  Loader2
 } from 'lucide-react';
 import { Story, Chapter, AIActionOptions } from '../types/story';
-import { requestAIGeneration } from '../services/aiService';
+import {
+  requestAIGeneration,
+  requestChapterTitleSuggestion,
+  isDefaultChapterTitle,
+  extractAutoChapterTitleAndBody,
+  AIProgressEvent
+} from '../services/aiService';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface EditorProps {
   story: Story;
   chapter: Chapter;
+  chapters: Chapter[];
   isContextPanelOpen: boolean;
   onToggleContextPanel: () => void;
   onOpenMobileSidebar?: () => void;
@@ -40,6 +49,7 @@ interface EditorProps {
 export const Editor: React.FC<EditorProps> = ({
   story,
   chapter,
+  chapters,
   isContextPanelOpen,
   onToggleContextPanel,
   onOpenMobileSidebar,
@@ -53,22 +63,49 @@ export const Editor: React.FC<EditorProps> = ({
   const [content, setContent] = useState(chapter.content);
   const [title, setTitle] = useState(chapter.title);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [streamStatus, setStreamStatus] = useState('');
+  const [streamWordCount, setStreamWordCount] = useState(0);
   const [selectedText, setSelectedText] = useState('');
   const [customInstruction, setCustomInstruction] = useState('');
   const [generationLength, setGenerationLength] = useState<'short' | 'medium' | 'long'>('medium');
-  const [aiPreview, setAiPreview] = useState<{ action: string; text: string; originalSelected?: string } | null>(null);
+  const [aiPreview, setAiPreview] = useState<{
+    action: string;
+    text: string;
+    originalSelected?: string;
+    suggestedTitle?: string | null;
+  } | null>(null);
   const [isFocusMode, setIsFocusMode] = useState(false);
   const [showAdvancedAi, setShowAdvancedAi] = useState(false);
+  const [isAutoNamingTitle, setIsAutoNamingTitle] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const previewBodyRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const titleAbortRef = useRef<AbortController | null>(null);
+  const autoNamedChaptersRef = useRef<Set<string>>(new Set());
 
   // Đồng bộ khi đổi chapter hoặc đổi truyện
   useEffect(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    titleAbortRef.current?.abort();
+    titleAbortRef.current = null;
+    setIsGenerating(false);
+    setIsAutoNamingTitle(false);
+    setStreamStatus('');
+    setStreamWordCount(0);
     setContent(chapter.content);
     setTitle(chapter.title);
     setAiPreview(null);
     setSelectedText('');
   }, [chapter.id, story.id]);
+
+  // Tự cuộn khung xem trước khi AI đang viết trực tiếp
+  useEffect(() => {
+    if (isGenerating && previewBodyRef.current) {
+      previewBodyRef.current.scrollTop = previewBodyRef.current.scrollHeight;
+    }
+  }, [aiPreview?.text, isGenerating]);
 
   // Đếm số từ và thời gian đọc ước lượng
   const countWords = (text: string) => {
@@ -94,10 +131,15 @@ export const Editor: React.FC<EditorProps> = ({
 
   // Cập nhật tiêu đề chương
   const handleTitleChange = (newTitle: string) => {
+    titleAbortRef.current?.abort();
+    titleAbortRef.current = null;
+    setIsAutoNamingTitle(false);
     setTitle(newTitle);
     onUpdateChapter({
       ...chapter,
       title: newTitle,
+      content,
+      wordCount: countWords(content),
       updatedAt: Date.now()
     });
   };
@@ -116,68 +158,266 @@ export const Editor: React.FC<EditorProps> = ({
     }
   };
 
-  // Gọi AI sinh văn bản
-  const handleTriggerAI = async (action: AIActionOptions['action']) => {
-    if (!title.trim()) {
-      onNotify('Vui lòng đặt tên chương trước khi gọi AI!', 'warning');
-      return;
-    }
+  // Dừng quá trình AI đang viết
+  const handleStopAI = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setIsGenerating(false);
+    setStreamStatus('Đã dừng theo yêu cầu.');
+    onNotify('Đã dừng quá trình tạo văn bản.', 'warning');
+  };
 
+  // Tự động đặt tiêu đề chương khi tác giả tự gõ (>= 40 từ) mà chương vẫn chưa có tên riêng
+  useEffect(() => {
+    if (isGenerating || isAutoNamingTitle || aiPreview) return;
+    if (!isDefaultChapterTitle(title, chapter.order)) return;
+    if (autoNamedChaptersRef.current.has(chapter.id)) return;
+    if (countWords(content) < 40) return;
+
+    const timer = setTimeout(() => {
+      if (isGenerating || isAutoNamingTitle) return;
+      if (!isDefaultChapterTitle(title, chapter.order)) return;
+      autoNamedChaptersRef.current.add(chapter.id);
+      void handleAutoNameChapter(
+        {
+          ...chapter,
+          title,
+          content,
+          wordCount: countWords(content),
+          updatedAt: Date.now()
+        },
+        true
+      );
+    }, 2500);
+
+    return () => clearTimeout(timer);
+  }, [content, title, chapter.id, chapter.order, isGenerating, isAutoNamingTitle, aiPreview]);
+
+  // AI tự đặt tên chương dựa theo nội dung & mạch truyện từ Chương 1
+  const handleAutoNameChapter = async (targetChapter?: Chapter, silent = false) => {
+    titleAbortRef.current?.abort();
+    const controller = new AbortController();
+    titleAbortRef.current = controller;
+
+    const chapSnapshot: Chapter = targetChapter || {
+      ...chapter,
+      title,
+      content,
+      wordCount: countWords(content),
+      updatedAt: Date.now()
+    };
+
+    setIsAutoNamingTitle(true);
+    try {
+      const mergedChapters = chapters.map((c) =>
+        c.id === chapSnapshot.id ? chapSnapshot : c
+      );
+      const suggestedTitle = await requestChapterTitleSuggestion(
+        story,
+        chapSnapshot,
+        mergedChapters,
+        undefined,
+        controller.signal
+      );
+      autoNamedChaptersRef.current.add(chapSnapshot.id);
+      setTitle(suggestedTitle);
+      onUpdateChapter({
+        ...chapSnapshot,
+        title: suggestedTitle,
+        updatedAt: Date.now()
+      });
+      onNotify(`Đã tự đặt tên: "${suggestedTitle}"`, 'success');
+    } catch (err: unknown) {
+      if (!silent) {
+        const msg = err instanceof Error ? err.message : 'Chưa thể tự đặt tên chương.';
+        if (!msg.includes('Đã dừng')) {
+          onNotify(msg, 'warning');
+        }
+      }
+    } finally {
+      if (titleAbortRef.current === controller) {
+        titleAbortRef.current = null;
+      }
+      setIsAutoNamingTitle(false);
+    }
+  };
+
+  // Gọi AI sinh văn bản theo luồng trực tiếp (streaming)
+  const handleTriggerAI = async (action: AIActionOptions['action']) => {
     if (action === 'rewrite' && !selectedText && !content.trim()) {
       onNotify('Vui lòng bôi đen đoạn văn cần viết lại hoặc nhập nội dung trước!', 'warning');
       return;
     }
 
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const needsAutoTitle =
+      action === 'continue' && isDefaultChapterTitle(title, chapter.order);
+    const existingChapterTitles = chapters
+      .filter((c) => c.id !== chapter.id && c.title?.trim())
+      .sort((a, b) => a.order - b.order)
+      .map((c) => c.title);
+
     setIsGenerating(true);
+    setStreamStatus('Đang kết nối tới trợ lý AI...');
+    setStreamWordCount(0);
+    setAiPreview({
+      action,
+      text: '',
+      originalSelected: selectedText || undefined,
+      suggestedTitle: null
+    });
+
+    let latestPartial = '';
+    const chapForPrompt: Chapter = {
+      ...chapter,
+      title: title.trim() || `Chương ${chapter.order}`,
+      content,
+      wordCount: countWords(content)
+    };
+    const chaptersWithCurrent = chapters.map((c) =>
+      c.id === chapForPrompt.id ? chapForPrompt : c
+    );
+
     try {
-      const generated = await requestAIGeneration(
+      const rawGenerated = await requestAIGeneration(
         story,
         content,
         {
           action,
           selectedText: selectedText || undefined,
           customInstruction: customInstruction.trim() || undefined,
-          length: generationLength
-        }
+          length: generationLength,
+          needsAutoTitle,
+          existingChapterTitles
+        },
+        (progress: AIProgressEvent) => {
+          setStreamStatus(progress.status);
+          if (progress.partialText) {
+            if (needsAutoTitle) {
+              const parsed = extractAutoChapterTitleAndBody(progress.partialText, chapter.order);
+              setStreamWordCount(countWords(parsed.body));
+              if (!parsed.isPendingHeader || parsed.suggestedTitle) {
+                latestPartial = parsed.body;
+                setAiPreview({
+                  action,
+                  text: parsed.body,
+                  originalSelected: selectedText || undefined,
+                  suggestedTitle: parsed.suggestedTitle
+                });
+              }
+            } else {
+              latestPartial = progress.partialText;
+              setStreamWordCount(progress.wordCount);
+              setAiPreview({
+                action,
+                text: progress.partialText,
+                originalSelected: selectedText || undefined
+              });
+            }
+          }
+        },
+        controller.signal,
+        chaptersWithCurrent,
+        chapForPrompt
       );
+
+      const finalParsed = needsAutoTitle
+        ? extractAutoChapterTitleAndBody(rawGenerated, chapter.order)
+        : { suggestedTitle: null, body: rawGenerated, isPendingHeader: false };
+
+      const finalBody = finalParsed.body || rawGenerated;
 
       setAiPreview({
         action,
-        text: generated,
-        originalSelected: selectedText || undefined
+        text: finalBody,
+        originalSelected: selectedText || undefined,
+        suggestedTitle: finalParsed.suggestedTitle
       });
+      setStreamStatus('Hoàn tất sáng tác!');
+      setStreamWordCount(countWords(finalBody));
       onNotify('AI đã sáng tác xong! Bạn có thể xem trước và chèn vào truyện.', 'success');
-    } catch (err: any) {
-      // Theo yêu cầu: Lỗi hiển thị màu vàng (amber), không dùng đỏ
-      onNotify(err.message || 'Không thể kết nối dịch vụ AI. Vui lòng kiểm tra lại!', 'error');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Không thể kết nối dịch vụ AI. Vui lòng kiểm tra lại!';
+      if (msg.includes('Đã dừng')) {
+        if (!latestPartial.trim()) {
+          setAiPreview(null);
+        }
+      } else {
+        if (!latestPartial.trim()) {
+          setAiPreview(null);
+        }
+        onNotify(msg, 'warning');
+      }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setIsGenerating(false);
     }
   };
 
-  // Chấp nhận văn bản AI sinh ra
+  // Chấp nhận văn bản AI sinh ra (đồng thời áp dụng tiêu đề tự đặt nếu có)
   const handleAcceptAI = () => {
     if (!aiPreview) return;
 
+    let newContent = content;
     if (aiPreview.action === 'rewrite' && aiPreview.originalSelected && textareaRef.current) {
       // Thay thế đoạn bôi đen
-      const newContent = content.replace(aiPreview.originalSelected, aiPreview.text);
-      handleContentChange(newContent);
+      newContent = content.replace(aiPreview.originalSelected, aiPreview.text);
     } else if (aiPreview.action === 'brainstorm') {
       // Chèn ghi chú ý tưởng xuống cuối
-      const newContent = content + '\n\n/* --- Ý TƯỞNG CỐT TRUYỆN MỚI TỪ AI --- */\n' + aiPreview.text;
-      handleContentChange(newContent);
+      newContent = content + '\n\n/* --- Ý TƯỞNG CỐT TRUYỆN MỚI TỪ AI --- */\n' + aiPreview.text;
     } else {
       // Nối tiếp liền mạch
       const separator = content.endsWith('\n\n') ? '' : content.endsWith('\n') ? '\n' : '\n\n';
-      const newContent = content ? content + separator + aiPreview.text : aiPreview.text;
-      handleContentChange(newContent);
+      newContent = content ? content + separator + aiPreview.text : aiPreview.text;
     }
+
+    const inlineTitle = aiPreview.suggestedTitle?.trim();
+    const shouldApplyInlineTitle =
+      Boolean(inlineTitle) && isDefaultChapterTitle(title, chapter.order);
+    const nextTitle = shouldApplyInlineTitle && inlineTitle ? inlineTitle : title;
+    const shouldFallbackAutoName =
+      !shouldApplyInlineTitle &&
+      aiPreview.action !== 'brainstorm' &&
+      isDefaultChapterTitle(nextTitle, chapter.order);
+
+    setContent(newContent);
+    if (shouldApplyInlineTitle && inlineTitle) {
+      setTitle(inlineTitle);
+      autoNamedChaptersRef.current.add(chapter.id);
+    }
+    onUpdateChapter({
+      ...chapter,
+      title: nextTitle,
+      content: newContent,
+      wordCount: countWords(newContent),
+      updatedAt: Date.now()
+    });
 
     setAiPreview(null);
     setSelectedText('');
     setCustomInstruction('');
-    onNotify('Đã áp dụng văn bản AI vào chương!', 'success');
+    onNotify(
+      shouldApplyInlineTitle && inlineTitle
+        ? `Đã chèn văn bản và tự đặt tên "${inlineTitle}"!`
+        : 'Đã áp dụng văn bản AI vào chương!',
+      'success'
+    );
+
+    if (shouldFallbackAutoName) {
+      const updatedChap: Chapter = {
+        ...chapter,
+        title: nextTitle,
+        content: newContent,
+        wordCount: countWords(newContent),
+        updatedAt: Date.now()
+      };
+      void handleAutoNameChapter(updatedChap, true);
+    }
   };
 
   // Từ chối văn bản AI
@@ -222,13 +462,31 @@ export const Editor: React.FC<EditorProps> = ({
               <span className="shrink-0">Hồi {chapter.order}</span>
             </div>
 
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => handleTitleChange(e.target.value)}
-              placeholder="Nhập tiêu đề chương..."
-              className="w-full text-sm sm:text-base font-bold text-stone-900 border-b border-transparent hover:border-accent-200 focus:border-accent-500 focus:outline-hidden py-0.5 bg-transparent transition-all"
-            />
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => handleTitleChange(e.target.value)}
+                placeholder="Tiêu đề chương (tự động đặt khi viết)..."
+                className="flex-1 min-w-0 text-sm sm:text-base font-bold text-stone-900 border-b border-transparent hover:border-accent-200 focus:border-accent-500 focus:outline-hidden py-0.5 bg-transparent transition-all"
+              />
+              <button
+                type="button"
+                disabled={isAutoNamingTitle}
+                onClick={() => handleAutoNameChapter()}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-accent-700 bg-accent-50 hover:bg-accent-100 border border-accent-200 rounded-lg transition-colors cursor-pointer shrink-0 disabled:opacity-60"
+                title="AI tự đặt tên chương hay theo nội dung và không trùng các chương trước"
+              >
+                {isAutoNamingTitle ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Wand2 className="w-3 h-3" />
+                )}
+                <span className="hidden sm:inline">
+                  {isAutoNamingTitle ? 'Đang đặt...' : 'AI đặt tên'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -486,36 +744,75 @@ export const Editor: React.FC<EditorProps> = ({
         </div>
       </div>
 
-      {/* AI Preview Modal / Floating Drawer (Xem trước và Duyệt đoạn AI viết) */}
+      {/* AI Preview Modal / Floating Drawer (Hiện tiến trình & kết quả trực tiếp theo thời gian thực) */}
       {aiPreview && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-xs animate-in fade-in duration-200">
           <div className="bg-white border border-accent-200 rounded-2xl shadow-2xl max-w-2xl w-full max-h-[85vh] flex flex-col overflow-hidden">
             {/* Header */}
             <div className="p-4 border-b border-accent-100 bg-linear-to-r from-accent-50 to-accent-100/50 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-accent-600 text-white flex items-center justify-center">
-                  <Sparkles className="w-4 h-4" />
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-accent-600 text-white flex items-center justify-center shrink-0">
+                  {isGenerating ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold text-stone-900">
-                    Bản thảo do AI sinh ra ({aiPreview.action.toUpperCase()})
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-stone-900 truncate">
+                    {isGenerating
+                      ? 'AI đang viết trực tiếp...'
+                      : `Bản thảo do AI sinh ra (${aiPreview.action.toUpperCase()})`}
                   </h3>
-                  <p className="text-[11px] text-accent-700">
-                    Đã kiểm tra đối chiếu Story Bible: Xưng hô chuẩn & Chống lặp từ
+                  <p className="text-[11px] text-accent-700 truncate">
+                    {isGenerating
+                      ? streamStatus || 'Đang kết nối và xử lý...'
+                      : 'Đã kiểm tra đối chiếu Story Bible: Xưng hô chuẩn & Chống lặp từ'}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={handleDiscardAI}
-                className="p-1 text-stone-400 hover:text-stone-600 rounded-lg hover:bg-stone-100"
+                onClick={isGenerating ? handleStopAI : handleDiscardAI}
+                className="p-1 text-stone-400 hover:text-stone-600 rounded-lg hover:bg-stone-100 cursor-pointer shrink-0"
+                title={isGenerating ? 'Dừng tạo' : 'Đóng'}
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
+            {/* Thanh tiến trình trực tiếp khi AI đang viết */}
+            {isGenerating && (
+              <div className="px-4 py-2 bg-accent-50/80 border-b border-accent-100 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-accent-900">
+                  <span className="flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-accent-600 animate-ping" />
+                    <span>{streamStatus || 'Đang xử lý...'}</span>
+                  </span>
+                  <span>
+                    {streamWordCount > 0 ? `Đã viết ${streamWordCount} từ...` : 'Đang đợi chữ đầu tiên...'}
+                  </span>
+                </div>
+                <div className="w-full h-1.5 bg-accent-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-accent-600 rounded-full transition-all duration-300 animate-pulse"
+                    style={{
+                      width: streamWordCount > 0 ? `${Math.min(95, 20 + streamWordCount / 4)}%` : '22%'
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
             {/* Content Preview */}
-            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+            <div ref={previewBodyRef} className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+              {aiPreview.suggestedTitle && (
+                <div className="px-3.5 py-2 bg-accent-50 border border-accent-200 rounded-xl text-xs flex items-center justify-between gap-2">
+                  <span className="text-accent-800 font-medium">Tiêu đề chương tự đặt:</span>
+                  <span className="font-bold text-accent-950 truncate">{aiPreview.suggestedTitle}</span>
+                </div>
+              )}
+
               {aiPreview.originalSelected && (
                 <div className="p-3 bg-stone-50 border border-stone-200 rounded-xl text-xs text-stone-600">
                   <span className="font-bold text-stone-700 block mb-1">Đoạn văn gốc:</span>
@@ -523,34 +820,57 @@ export const Editor: React.FC<EditorProps> = ({
                 </div>
               )}
 
-              <div className="p-4 bg-accent-50/40 border border-accent-200 rounded-xl">
+              <div className="p-4 bg-accent-50/40 border border-accent-200 rounded-xl min-h-[140px]">
                 <span className="text-xs font-bold text-accent-900 block mb-2">
-                  Đoạn văn hoàn thiện:
+                  {isGenerating ? 'Nội dung đang hiện ra trực tiếp:' : 'Đoạn văn hoàn thiện:'}
                 </span>
-                <div className="font-novel text-base leading-relaxed text-stone-900 whitespace-pre-wrap">
-                  {aiPreview.text}
-                </div>
+                {aiPreview.text ? (
+                  <div className="font-novel text-base leading-relaxed text-stone-900 whitespace-pre-wrap">
+                    {aiPreview.text}
+                    {isGenerating && (
+                      <span className="inline-block w-2 h-4 ml-1 align-middle bg-accent-600 animate-pulse rounded-xs" />
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 text-xs text-stone-500 py-6">
+                    <RefreshCw className="w-4 h-4 text-accent-600 animate-spin" />
+                    <span>{streamStatus || 'Đang kết nối AI và đọc bối cảnh truyện...'}</span>
+                  </div>
+                )}
               </div>
             </div>
 
             {/* Footer Buttons */}
-            <div className="p-4 border-t border-accent-100 bg-stone-50 flex items-center justify-between">
+            <div className="p-4 border-t border-accent-100 bg-stone-50 flex items-center justify-between gap-2">
               <div className="text-xs text-stone-500">
                 Độ dài: <strong>{countWords(aiPreview.text)}</strong> từ
               </div>
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
+                {isGenerating ? (
+                  <button
+                    type="button"
+                    onClick={handleStopAI}
+                    className="px-4 py-2 text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-xl transition-colors cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>Dừng lại</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleDiscardAI}
+                    className="px-4 py-2 text-xs font-semibold text-stone-600 bg-stone-200 hover:bg-stone-300 rounded-xl transition-colors cursor-pointer"
+                  >
+                    Bỏ qua
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={handleDiscardAI}
-                  className="px-4 py-2 text-xs font-semibold text-stone-600 bg-stone-200 hover:bg-stone-300 rounded-xl transition-colors cursor-pointer"
-                >
-                  Bỏ qua
-                </button>
-                <button
-                  type="button"
+                  disabled={isGenerating || !aiPreview.text.trim()}
                   onClick={handleAcceptAI}
-                  className="px-5 py-2 text-xs font-bold text-white bg-accent-600 hover:bg-accent-700 active:scale-95 rounded-xl shadow-md shadow-accent-500/20 transition-all cursor-pointer flex items-center gap-1.5"
+                  className="px-5 py-2 text-xs font-bold text-white bg-accent-600 hover:bg-accent-700 active:scale-95 rounded-xl shadow-md shadow-accent-500/20 transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Check className="w-4 h-4" />
                   <span>Chèn vào truyện</span>

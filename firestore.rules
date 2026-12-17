@@ -37,7 +37,7 @@ service cloud.firestore {
 
     function isValidStory(data, userId, storyId) {
       return data.keys().hasAll(['id', 'ownerId', 'title', 'genre', 'tone', 'synopsis', 'characters', 'plotLore', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'title', 'genre', 'tone', 'synopsis', 'characters', 'plotLore', 'activeChapterId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'genre', 'tone', 'synopsis', 'authorNotes', 'characters', 'plotLore', 'activeChapterId', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && data.id == storyId
         && data.ownerId is string && data.ownerId.size() <= 128 && data.ownerId == userId
@@ -45,6 +45,7 @@ service cloud.firestore {
         && data.genre is string && data.genre.size() <= 200
         && data.tone is string && data.tone.size() <= 500
         && data.synopsis is string && data.synopsis.size() <= 10000
+        && (!('authorNotes' in data) || (data.authorNotes is string && data.authorNotes.size() <= 5000))
         && data.characters is list && data.characters.size() <= 100
         && (data.characters.size() == 0 || data.characters[0] is map)
         && isValidPlotLore(data.plotLore)
@@ -101,7 +102,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'genre', 'tone', 'synopsis', 'characters', 'plotLore', 'activeChapterId', 'updatedAt'
+          'title', 'genre', 'tone', 'synopsis', 'authorNotes', 'characters', 'plotLore', 'activeChapterId', 'updatedAt'
         ]);
       allow delete: if isOwner(userId) && isValidId(storyId);
 

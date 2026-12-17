@@ -220,6 +220,7 @@ function sanitizeStoryForFirestore(story: Story, uid: string) {
     genre: (story.genre || '').slice(0, 200),
     tone: (story.tone || '').slice(0, 500),
     synopsis: (story.synopsis || '').slice(0, 10000),
+    authorNotes: (story.authorNotes || '').slice(0, 5000),
     characters: (story.characters || []).slice(0, 100).map((c) => ({
       id: (c.id || '').slice(0, 128),
       name: (c.name || '').slice(0, 200),
@@ -276,6 +277,7 @@ export async function loadStoriesFromFirestore(
         genre: raw.genre || '',
         tone: raw.tone || '',
         synopsis: raw.synopsis || '',
+        authorNotes: raw.authorNotes || '',
         characters: Array.isArray(raw.characters) ? raw.characters : [],
         plotLore: raw.plotLore || {
           pastEventsSummary: '',

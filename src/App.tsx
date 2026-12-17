@@ -372,6 +372,7 @@ export default function App() {
     genre: string;
     tone: string;
     synopsis: string;
+    authorNotes?: string;
   }) => {
     if (activeStory && hasUnsavedChanges.current) {
       await handleSave(true);
@@ -398,6 +399,7 @@ export default function App() {
       genre: data.genre,
       tone: data.tone,
       synopsis: data.synopsis || '',
+      authorNotes: data.authorNotes || '',
       characters: [],
       plotLore: {
         pastEventsSummary: '',
@@ -492,7 +494,7 @@ export default function App() {
       id: newChapId,
       storyId: activeStory.id,
       order: newOrder,
-      title: `Chương ${newOrder}: Tiêu Đề Mới`,
+      title: `Chương ${newOrder}`,
       content: '',
       wordCount: 0,
       createdAt: now,
@@ -754,6 +756,7 @@ export default function App() {
               <Editor
                 story={activeStory}
                 chapter={activeChapter}
+                chapters={currentChapters}
                 isContextPanelOpen={isContextPanelOpen}
                 onToggleContextPanel={() => setIsContextPanelOpen(!isContextPanelOpen)}
                 onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
@@ -840,6 +843,7 @@ export default function App() {
             <aside className="fixed inset-y-0 right-0 z-40 w-[92vw] max-w-96 lg:static lg:w-96 lg:z-auto h-full flex flex-col shrink-0 animate-in slide-in-from-right duration-200 shadow-2xl lg:shadow-none">
               <StoryContext
                 story={activeStory}
+                chapters={currentChapters}
                 onUpdateStory={handleUpdateStory}
                 onRequestDeleteCharacter={handleRequestDeleteCharacter}
                 onNotify={showNotification}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   BookOpen,
   Users,
@@ -14,29 +14,42 @@ import {
   X,
   Wand2,
   Loader2,
-  RefreshCw
+  RefreshCw,
+  Square
 } from 'lucide-react';
-import { Story, Character, PlotLore } from '../types/story';
+import { Story, Character, Chapter, PlotLore } from '../types/story';
 import { buildSystemPrompt } from '../services/geminiPrompt';
 import {
   requestCharacterSuggestions,
   requestPlotSuggestions,
+  requestAntiRepetitionFilter,
   SuggestedCharacterItem,
-  SuggestedPlotIdea
+  SuggestedPlotIdea,
+  AIProgressEvent
 } from '../services/aiService';
+import {
+  MultiGenreSelector,
+  parseGenresString,
+  toggleGenreInString
+} from './MultiGenreSelector';
 
 interface StoryContextProps {
   story: Story;
+  chapters: Chapter[];
   onUpdateStory: (updated: Story) => void;
   onRequestDeleteCharacter: (characterId: string, charName: string) => void;
   onNotify: (message: string, type?: 'success' | 'warning' | 'error') => void;
   onClosePanel?: () => void;
 }
 
-const QUICK_IDEA_TAGS = ['Ngôn tình', 'Trinh thám', 'Tiên hiệp', 'Đô thị', 'Kinh dị', 'Xuyên không'];
+function toggleGenreInArray(list: string[], genre: string): string[] {
+  const exists = list.some((g) => g.toLowerCase() === genre.toLowerCase());
+  return exists ? list.filter((g) => g.toLowerCase() !== genre.toLowerCase()) : [...list, genre];
+}
 
 export const StoryContext: React.FC<StoryContextProps> = ({
   story,
+  chapters,
   onUpdateStory,
   onRequestDeleteCharacter,
   onNotify,
@@ -44,22 +57,49 @@ export const StoryContext: React.FC<StoryContextProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'info' | 'characters' | 'lore' | 'preview'>('characters');
 
-  // Trạng thái AI gợi ý nhân vật & cốt truyện
+  // Trạng thái AI gợi ý nhân vật & cốt truyện (có tiến trình trực tiếp + chọn nhiều thể loại)
   const [isCharSuggestOpen, setIsCharSuggestOpen] = useState(false);
+  const [selectedCharGenres, setSelectedCharGenres] = useState<string[]>(() =>
+    parseGenresString(story.genre || '')
+  );
   const [charIdeaHint, setCharIdeaHint] = useState('');
   const [isSuggestingChars, setIsSuggestingChars] = useState(false);
+  const [charProgress, setCharProgress] = useState<AIProgressEvent | null>(null);
   const [suggestedChars, setSuggestedChars] = useState<SuggestedCharacterItem[]>([]);
 
   const [isPlotSuggestOpen, setIsPlotSuggestOpen] = useState(false);
+  const [selectedPlotGenres, setSelectedPlotGenres] = useState<string[]>(() =>
+    parseGenresString(story.genre || '')
+  );
   const [plotIdeaHint, setPlotIdeaHint] = useState('');
   const [isSuggestingPlot, setIsSuggestingPlot] = useState(false);
+  const [plotProgress, setPlotProgress] = useState<AIProgressEvent | null>(null);
   const [suggestedPlot, setSuggestedPlot] = useState<SuggestedPlotIdea | null>(null);
 
+  const [isFilteringAntiRepeat, setIsFilteringAntiRepeat] = useState(false);
+  const [filterProgress, setFilterProgress] = useState<AIProgressEvent | null>(null);
+
+  const charAbortRef = useRef<AbortController | null>(null);
+  const plotAbortRef = useRef<AbortController | null>(null);
+  const filterAbortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
+    charAbortRef.current?.abort();
+    plotAbortRef.current?.abort();
+    filterAbortRef.current?.abort();
     setSuggestedChars([]);
     setSuggestedPlot(null);
+    setCharProgress(null);
+    setPlotProgress(null);
+    setFilterProgress(null);
+    setIsSuggestingChars(false);
+    setIsSuggestingPlot(false);
+    setIsFilteringAntiRepeat(false);
     setIsCharSuggestOpen(false);
     setIsPlotSuggestOpen(false);
+    const parsed = parseGenresString(story.genre || '');
+    setSelectedCharGenres(parsed);
+    setSelectedPlotGenres(parsed);
   }, [story.id]);
 
   // Trạng thái form thêm/sửa nhân vật
@@ -161,17 +201,40 @@ export const StoryContext: React.FC<StoryContextProps> = ({
     setEditingCharId(null);
   };
 
-  // Gọi AI gợi ý tên nhân vật, xưng hô và tính cách
+  // Gọi AI gợi ý tên nhân vật, xưng hô và tính cách (kèm tiến trình trực tiếp)
   const handleSuggestCharacters = async () => {
+    charAbortRef.current?.abort();
+    const controller = new AbortController();
+    charAbortRef.current = controller;
+
     setIsSuggestingChars(true);
+    setSuggestedChars([]);
+    setCharProgress({
+      status: 'Đang kết nối AI và đọc bối cảnh truyện...',
+      partialText: '',
+      wordCount: 0,
+      charCount: 0
+    });
+
     try {
-      const items = await requestCharacterSuggestions(story, charIdeaHint);
+      const items = await requestCharacterSuggestions(
+        story,
+        charIdeaHint,
+        selectedCharGenres,
+        (evt) => setCharProgress(evt),
+        controller.signal
+      );
       setSuggestedChars(items);
-      onNotify(`AI đã gợi ý ${items.length} nhân vật mới! Bấm "+ Thêm vào truyện" để dùng.`, 'success');
+      setCharProgress(null);
+      onNotify(`AI đã gợi ý ${items.length} nhân vật mới! Bấm "+ Thêm" để đưa vào truyện.`, 'success');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Không thể tạo gợi ý nhân vật.';
+      setCharProgress(null);
       onNotify(msg, 'warning');
     } finally {
+      if (charAbortRef.current === controller) {
+        charAbortRef.current = null;
+      }
       setIsSuggestingChars(false);
     }
   };
@@ -216,18 +279,86 @@ export const StoryContext: React.FC<StoryContextProps> = ({
     onNotify(`Đã thêm tất cả ${added.length} nhân vật gợi ý vào truyện!`, 'success');
   };
 
-  // Gọi AI gợi ý cốt truyện, tên truyện và bối cảnh thế giới
+  // Gọi AI gợi ý cốt truyện, tên truyện và bối cảnh thế giới (kèm tiến trình trực tiếp)
   const handleSuggestPlot = async () => {
+    plotAbortRef.current?.abort();
+    const controller = new AbortController();
+    plotAbortRef.current = controller;
+
     setIsSuggestingPlot(true);
+    setSuggestedPlot(null);
+    setPlotProgress({
+      status: 'Đang kết nối AI và phân tích các thể loại đã chọn...',
+      partialText: '',
+      wordCount: 0,
+      charCount: 0
+    });
+
     try {
-      const idea = await requestPlotSuggestions(story, plotIdeaHint);
+      const idea = await requestPlotSuggestions(
+        story,
+        plotIdeaHint,
+        selectedPlotGenres,
+        (evt) => setPlotProgress(evt),
+        controller.signal,
+        chapters
+      );
       setSuggestedPlot(idea);
+      setPlotProgress(null);
       onNotify('AI đã phác thảo xong cốt truyện & bối cảnh gợi ý!', 'success');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Không thể tạo gợi ý cốt truyện.';
+      setPlotProgress(null);
       onNotify(msg, 'warning');
     } finally {
+      if (plotAbortRef.current === controller) {
+        plotAbortRef.current = null;
+      }
       setIsSuggestingPlot(false);
+    }
+  };
+
+  // Quét & tự lọc các tình huống từ Chương 1 đến nay để tránh lặp cốt truyện
+  const handleAutoFilterFromChapterOne = async () => {
+    filterAbortRef.current?.abort();
+    const controller = new AbortController();
+    filterAbortRef.current = controller;
+
+    setIsFilteringAntiRepeat(true);
+    setFilterProgress({
+      status: 'Đang đọc từ Chương 1 đến chương mới nhất để lọc trùng...',
+      partialText: '',
+      wordCount: 0,
+      charCount: 0
+    });
+
+    try {
+      const filtered = await requestAntiRepetitionFilter(
+        story,
+        chapters,
+        (evt) => setFilterProgress(evt),
+        controller.signal
+      );
+      onUpdateStory({
+        ...story,
+        plotLore: {
+          ...story.plotLore,
+          pastEventsSummary: filtered.pastEventsSummary,
+          resolvedEvents: filtered.resolvedEvents
+        },
+        updatedAt: Date.now()
+      });
+      setFilterProgress(null);
+      onNotify('Đã tự lọc xong tình tiết chống lặp từ Chương 1 về sau!', 'success');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Chưa thể lọc cốt truyện từ Chương 1.';
+      setFilterProgress(null);
+      onNotify(msg, 'warning');
+    } finally {
+      if (filterAbortRef.current === controller) {
+        filterAbortRef.current = null;
+      }
+      setIsFilteringAntiRepeat(false);
     }
   };
 
@@ -391,50 +522,99 @@ export const StoryContext: React.FC<StoryContextProps> = ({
                   </button>
                 </div>
 
-                <div className="flex flex-wrap gap-1">
-                  {QUICK_IDEA_TAGS.map((tag) => (
+                <MultiGenreSelector
+                  compact
+                  selectedGenres={selectedCharGenres}
+                  onToggleGenre={(g) => setSelectedCharGenres((prev) => toggleGenreInArray(prev, g))}
+                  onClearAll={() => setSelectedCharGenres([])}
+                />
+
+                {story.authorNotes?.trim() ? (
+                  <div className="p-2 bg-white border border-accent-200 rounded-lg text-[11px] text-accent-950 leading-relaxed">
+                    <div className="flex items-center justify-between gap-2 mb-0.5">
+                      <span className="font-bold text-accent-800">Đang áp dụng ghi chú thiết lập:</span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('info')}
+                        className="text-[10px] font-semibold text-accent-700 hover:underline cursor-pointer shrink-0"
+                      >
+                        Sửa
+                      </button>
+                    </div>
+                    <p className="line-clamp-2 text-stone-700">{story.authorNotes}</p>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-stone-500">
+                    <span>Muốn AI luôn tuân theo quy tắc cố định?</span>
                     <button
-                      key={tag}
                       type="button"
-                      onClick={() => setCharIdeaHint(tag)}
-                      className={`px-2 py-0.5 text-[10px] font-semibold rounded-md border cursor-pointer transition-colors ${
-                        charIdeaHint === tag
-                          ? 'bg-accent-600 text-white border-accent-600'
-                          : 'bg-white text-stone-600 border-stone-200 hover:border-accent-300'
-                      }`}
+                      onClick={() => setActiveTab('info')}
+                      className="font-semibold text-accent-700 hover:underline cursor-pointer shrink-0"
                     >
-                      {tag}
+                      Thêm ghi chú thiết lập
                     </button>
-                  ))}
-                </div>
+                  </div>
+                )}
 
                 <div className="flex gap-1.5">
                   <input
                     type="text"
                     value={charIdeaHint}
                     onChange={(e) => setCharIdeaHint(e.target.value)}
-                    placeholder="Gợi ý (hoặc để trống): VD: trinh thám, thám tử..."
+                    placeholder="Thêm định hướng (tùy chọn): VD: nữ chính thông minh..."
                     className="flex-1 text-xs px-2.5 py-1.5 bg-white border border-accent-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-accent-400"
                   />
-                  <button
-                    type="button"
-                    disabled={isSuggestingChars}
-                    onClick={handleSuggestCharacters}
-                    className="px-3 py-1.5 text-xs font-bold text-white bg-accent-600 hover:bg-accent-700 rounded-lg cursor-pointer disabled:opacity-60 flex items-center gap-1 shrink-0"
-                  >
-                    {isSuggestingChars ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Đang tạo...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Wand2 className="w-3.5 h-3.5" />
-                        <span>Gợi ý</span>
-                      </>
-                    )}
-                  </button>
+                  {isSuggestingChars ? (
+                    <button
+                      type="button"
+                      onClick={() => charAbortRef.current?.abort()}
+                      className="px-3 py-1.5 text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg cursor-pointer flex items-center gap-1 shrink-0"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      <span>Dừng</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleSuggestCharacters}
+                      className="px-3 py-1.5 text-xs font-bold text-white bg-accent-600 hover:bg-accent-700 rounded-lg cursor-pointer flex items-center gap-1 shrink-0"
+                    >
+                      <Wand2 className="w-3.5 h-3.5" />
+                      <span>Gợi ý ngay</span>
+                    </button>
+                  )}
                 </div>
+
+                {/* Khung hiển thị tiến trình trực tiếp khi AI đang tạo nhân vật */}
+                {isSuggestingChars && charProgress && (
+                  <div className="p-3 bg-white border border-accent-200 rounded-xl space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-accent-900">
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent-600 shrink-0" />
+                        <span className="truncate">{charProgress.status}</span>
+                      </span>
+                      <span className="text-[10px] text-accent-700 shrink-0">
+                        {charProgress.charCount > 0 ? `${charProgress.charCount} ký tự` : 'Đang đợi...'}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-accent-100 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-accent-600 rounded-full transition-all duration-300 animate-pulse"
+                        style={{
+                          width:
+                            charProgress.charCount > 0
+                              ? `${Math.min(95, 20 + charProgress.charCount / 14)}%`
+                              : '18%'
+                        }}
+                      />
+                    </div>
+                    {charProgress.partialText && (
+                      <div className="max-h-28 overflow-y-auto p-2 bg-stone-50 rounded-lg border border-stone-200 text-[11px] text-stone-600 font-mono whitespace-pre-wrap break-words">
+                        {charProgress.partialText}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {suggestedChars.length > 0 && (
                   <div className="space-y-2 pt-1 border-t border-accent-200/70">
@@ -739,50 +919,99 @@ export const StoryContext: React.FC<StoryContextProps> = ({
 
               {isPlotSuggestOpen && (
                 <div className="space-y-2.5 pt-2 border-t border-accent-200/70 animate-in fade-in duration-150">
-                  <div className="flex flex-wrap gap-1">
-                    {QUICK_IDEA_TAGS.map((tag) => (
+                  <MultiGenreSelector
+                    compact
+                    selectedGenres={selectedPlotGenres}
+                    onToggleGenre={(g) => setSelectedPlotGenres((prev) => toggleGenreInArray(prev, g))}
+                    onClearAll={() => setSelectedPlotGenres([])}
+                  />
+
+                  {story.authorNotes?.trim() ? (
+                    <div className="p-2 bg-white border border-accent-200 rounded-lg text-[11px] text-accent-950 leading-relaxed">
+                      <div className="flex items-center justify-between gap-2 mb-0.5">
+                        <span className="font-bold text-accent-800">Đang áp dụng ghi chú thiết lập:</span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('info')}
+                          className="text-[10px] font-semibold text-accent-700 hover:underline cursor-pointer shrink-0"
+                        >
+                          Sửa
+                        </button>
+                      </div>
+                      <p className="line-clamp-2 text-stone-700">{story.authorNotes}</p>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-stone-500">
+                      <span>Muốn AI luôn tuân theo quy tắc cố định?</span>
                       <button
-                        key={tag}
                         type="button"
-                        onClick={() => setPlotIdeaHint(tag)}
-                        className={`px-2 py-0.5 text-[10px] font-semibold rounded-md border cursor-pointer transition-colors ${
-                          plotIdeaHint === tag
-                            ? 'bg-accent-600 text-white border-accent-600'
-                            : 'bg-white text-stone-600 border-stone-200 hover:border-accent-300'
-                        }`}
+                        onClick={() => setActiveTab('info')}
+                        className="font-semibold text-accent-700 hover:underline cursor-pointer shrink-0"
                       >
-                        {tag}
+                        Thêm ghi chú thiết lập
                       </button>
-                    ))}
-                  </div>
+                    </div>
+                  )}
 
                   <div className="flex gap-1.5">
                     <input
                       type="text"
                       value={plotIdeaHint}
                       onChange={(e) => setPlotIdeaHint(e.target.value)}
-                      placeholder="Nhập chủ đề (hoặc để trống để AI tự nghĩ)..."
+                      placeholder="Thêm chủ đề/bối cảnh (tùy chọn)..."
                       className="flex-1 text-xs px-2.5 py-1.5 bg-white border border-accent-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-accent-400"
                     />
-                    <button
-                      type="button"
-                      disabled={isSuggestingPlot}
-                      onClick={handleSuggestPlot}
-                      className="px-3 py-1.5 text-xs font-bold text-white bg-accent-600 hover:bg-accent-700 rounded-lg cursor-pointer disabled:opacity-60 flex items-center gap-1 shrink-0"
-                    >
-                      {isSuggestingPlot ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Đang nghĩ...</span>
-                        </>
-                      ) : (
-                        <>
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>Tạo ý tưởng</span>
-                        </>
-                      )}
-                    </button>
+                    {isSuggestingPlot ? (
+                      <button
+                        type="button"
+                        onClick={() => plotAbortRef.current?.abort()}
+                        className="px-3 py-1.5 text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-lg cursor-pointer flex items-center gap-1 shrink-0"
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                        <span>Dừng</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleSuggestPlot}
+                        className="px-3 py-1.5 text-xs font-bold text-white bg-accent-600 hover:bg-accent-700 rounded-lg cursor-pointer flex items-center gap-1 shrink-0"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Tạo ý tưởng</span>
+                      </button>
+                    )}
                   </div>
+
+                  {/* Khung hiển thị tiến trình trực tiếp khi AI đang nghĩ cốt truyện */}
+                  {isSuggestingPlot && plotProgress && (
+                    <div className="p-3 bg-white border border-accent-200 rounded-xl space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-accent-900">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-accent-600 shrink-0" />
+                          <span className="truncate">{plotProgress.status}</span>
+                        </span>
+                        <span className="text-[10px] text-accent-700 shrink-0">
+                          {plotProgress.charCount > 0 ? `${plotProgress.charCount} ký tự` : 'Đang đợi...'}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-accent-100 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-accent-600 rounded-full transition-all duration-300 animate-pulse"
+                          style={{
+                            width:
+                              plotProgress.charCount > 0
+                                ? `${Math.min(95, 20 + plotProgress.charCount / 16)}%`
+                                : '18%'
+                          }}
+                        />
+                      </div>
+                      {plotProgress.partialText && (
+                        <div className="max-h-28 overflow-y-auto p-2 bg-stone-50 rounded-lg border border-stone-200 text-[11px] text-stone-600 font-mono whitespace-pre-wrap break-words">
+                          {plotProgress.partialText}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {suggestedPlot && (
                     <div className="p-3 bg-white border border-accent-200 rounded-xl space-y-2 text-xs">
@@ -829,12 +1058,67 @@ export const StoryContext: React.FC<StoryContextProps> = ({
               )}
             </div>
 
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 leading-relaxed">
-              <div className="flex items-center gap-1.5 font-bold mb-1">
-                <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
-                <span>Cơ chế Chống Quên & Chống Lặp Tình Huống</span>
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 leading-relaxed space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 font-bold mb-1">
+                    <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0" />
+                    <span>Tự lọc chống lặp từ Chương 1 về sau</span>
+                  </div>
+                  <p className="text-[11px] text-amber-900/90">
+                    Phần mềm tự động quét{' '}
+                    <strong>
+                      {chapters.filter((c) => c.content && c.content.trim()).length} chương đã viết
+                    </strong>{' '}
+                    từ Chương 1 trở đi trước mỗi lần AI viết để không lặp tình huống cũ.
+                  </p>
+                </div>
+                {isFilteringAntiRepeat ? (
+                  <button
+                    type="button"
+                    onClick={() => filterAbortRef.current?.abort()}
+                    className="px-2.5 py-1.5 text-[11px] font-bold text-amber-950 bg-amber-200 hover:bg-amber-300 rounded-lg cursor-pointer flex items-center gap-1 shrink-0"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>Dừng</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleAutoFilterFromChapterOne}
+                    className="px-2.5 py-1.5 text-[11px] font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-lg cursor-pointer flex items-center gap-1 shrink-0 shadow-xs"
+                    title="Đọc toàn bộ từ Chương 1 để tự động cập nhật Tóm tắt & Danh sách cấm lặp"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Tự lọc Chương 1 → nay</span>
+                  </button>
+                )}
               </div>
-              Phần này được AI đọc trước mỗi lần viết để không bao giờ quay lại giải quyết tình huống đã xong và bám sát mục tiêu của chương.
+
+              {isFilteringAntiRepeat && filterProgress && (
+                <div className="p-2.5 bg-white border border-amber-200 rounded-lg space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-950">
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600 shrink-0" />
+                      <span className="truncate">{filterProgress.status}</span>
+                    </span>
+                    <span className="text-[10px] text-amber-700 shrink-0">
+                      {filterProgress.charCount > 0 ? `${filterProgress.charCount} ký tự` : 'Đang quét...'}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 bg-amber-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-amber-600 rounded-full transition-all duration-300 animate-pulse"
+                      style={{
+                        width:
+                          filterProgress.charCount > 0
+                            ? `${Math.min(95, 20 + filterProgress.charCount / 14)}%`
+                            : '20%'
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div>
@@ -909,15 +1193,23 @@ export const StoryContext: React.FC<StoryContextProps> = ({
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-stone-800 mb-1">
-                Thể loại truyện
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-stone-800">
+                Thể loại truyện (có thể chọn nhiều để kết hợp)
               </label>
+              <MultiGenreSelector
+                compact
+                selectedGenres={parseGenresString(story.genre || '')}
+                onToggleGenre={(g) =>
+                  handleStoryInfoChange('genre', toggleGenreInString(story.genre || '', g))
+                }
+                onClearAll={() => handleStoryInfoChange('genre', '')}
+              />
               <input
                 type="text"
                 value={story.genre}
                 onChange={(e) => handleStoryInfoChange('genre', e.target.value)}
-                placeholder="VD: Tiên hiệp, Ngôn tình, Trinh thám, Kinh dị, Đô thị..."
+                placeholder="VD: Tiên hiệp, Ngôn tình, Trinh thám, Kinh dị..."
                 className="w-full text-xs px-3 py-2 bg-stone-50 border border-stone-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-accent-400 focus:bg-white"
               />
             </div>
@@ -947,6 +1239,27 @@ export const StoryContext: React.FC<StoryContextProps> = ({
                 className="w-full text-xs p-2.5 bg-stone-50 border border-stone-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-accent-400 focus:bg-white leading-relaxed"
               />
             </div>
+
+            <div className="p-3 bg-accent-50/70 border border-accent-200 rounded-xl space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-accent-950">
+                  Ghi chú thiết lập (Quy tắc bắt buộc cho AI)
+                </label>
+                <span className="text-[10px] font-semibold px-1.5 py-0.5 bg-accent-200 text-accent-900 rounded-sm">
+                  Luôn tuân theo
+                </span>
+              </div>
+              <textarea
+                rows={3}
+                value={story.authorNotes || ''}
+                onChange={(e) => handleStoryInfoChange('authorNotes', e.target.value)}
+                placeholder="VD: Bối cảnh Việt Nam 1990; tuyệt đối không dùng yếu tố siêu nhiên; nhân vật chính luôn nói năng điềm tĩnh; không giết nhân vật phụ..."
+                className="w-full text-xs p-2.5 bg-white border border-accent-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-accent-400 leading-relaxed text-stone-800"
+              />
+              <p className="text-[11px] text-accent-800 leading-relaxed">
+                Mọi tính năng <strong>Gợi ý AI</strong> (nhân vật, cốt truyện, hướng đi) và <strong>Viết truyện</strong> đều bắt buộc tuân theo ghi chú này.
+              </p>
+            </div>
           </div>
         )}
 
@@ -962,7 +1275,7 @@ export const StoryContext: React.FC<StoryContextProps> = ({
             </div>
 
             <pre className="p-3 bg-stone-900 text-accent-200 text-[11px] font-mono rounded-xl overflow-x-auto whitespace-pre-wrap leading-relaxed max-h-[500px]">
-              {buildSystemPrompt(story)}
+              {buildSystemPrompt(story, chapters, story.activeChapterId)}
             </pre>
           </div>
         )}
